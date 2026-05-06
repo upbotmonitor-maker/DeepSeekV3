@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>DeepSeek Asistanım</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1e1e1e; color: #d4d4d4; display: flex; flex-direction: column; height: 100vh; }
+        .chat-box { flex: 1; overflow-y: auto; padding: 20px; display: flex; flex-direction: column; gap: 16px; }
+        .message { max-width: 85%; padding: 12px 16px; border-radius: 12px; line-height: 1.5; word-wrap: break-word; position: relative; }
+        .user { align-self: flex-end; background: #0e639c; color: white; }
+        .assistant { align-self: flex-start; background: #2d2d30; color: #ccc; white-space: pre-wrap; }
+        .thinking { color: #f0ad4e; font-style: italic; margin: 4px 0; }
+        .input-area { padding: 16px; background: #252526; border-top: 1px solid #3e3e42; display: flex; flex-direction: column; gap: 10px; }
+        textarea { width: 100%; background: #3c3c3c; border: 1px solid #5a5a5a; color: #fff; padding: 12px; border-radius: 8px; resize: none; font-size: 14px; }
+        textarea:focus { outline: none; border-color: #0e639c; }
+        .buttons { display: flex; gap: 10px; align-items: center; }
+        .mode-btn, #send-btn { padding: 10px 18px; border: none; border-radius: 6px; cursor: pointer; font-size: 14px; font-weight: 500; transition: background 0.2s; }
+        #send-btn { background: #0e639c; color: white; margin-left: auto; }
+        .mode-btn { background: #3c3c3c; color: #ccc; }
+        .mode-btn.active { background: #16825d; color: white; }
+        .code-block { background: #1e1e1e; border: 1px solid #444; border-radius: 6px; margin: 8px 0; padding: 12px; position: relative; font-family: monospace; font-size: 13px; overflow-x: auto; }
+        .copy-btn { position: absolute; top: 5px; right: 5px; background: #3c3c3c; border: none; color: #ccc; padding: 4px 10px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+        .copy-btn:hover { background: #555; }
+    </style>
+</head>
+<body>
+    <div class="chat-box" id="chat-box"></div>
+    <div class="input-area">
+        <textarea id="user-input" placeholder="Bir mesaj yaz" rows="1"></textarea>
+        <div class="buttons">
+            <button class="mode-btn active" id="think-btn">🤔 Düşün</button>
+            <button class="mode-btn" id="search-btn">🔍 Ara</button>
+            <button id="send-btn">Gönder</button>
+        </div>
+    </div>
+
+    <script>
+        const chatBox = document.getElementById("chat-box");
+        const userInput = document.getElementById("user-input");
+        const sendBtn = document.getElementById("send-btn");
+        const thinkBtn = document.getElementById("think-btn");
+        const searchBtn = document.getElementById("search-btn");
+
+        let currentMode = "think";
+        const messages = [];
+
+        // Mod butonları
+        thinkBtn.addEventListener("click", () => {
+            currentMode = "think";
+            thinkBtn.classList.add("active");
+            searchBtn.classList.remove("active");
+        });
+        searchBtn.addEventListener("click", () => {
+            currentMode = "search";
+            searchBtn.classList.add("active");
+            thinkBtn.classList.remove("active");
+        });
+
+        // Gönderme işlemleri
+        sendBtn.addEventListener("click", sendMessage);
+        userInput.addEventListener("keydown", (e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+
+        function sendMessage() {
+            const text = userInput.value.trim();
+            if (!text) return;
+
+            addMessage("user", text);
+            messages.push({ role: "user", content: text });
+            userInput.value = "";
+
+            const assistantDiv = addMessage("assistant", "", true);
+            // Düşünme alanı
+            const thinkDiv = document.createElement("div");
+            thinkDiv.className = "thinking";
+            thinkDiv.textContent = "Düşünüyor...";
+            assistantDiv.appendChild(thinkDiv);
+            let fullContent = "";
+            let thinkEnded = false;
+
+            fetch("/chat", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ messages, mode: currentMode })
+            }).then(response => {
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = "";
+
+                function processChunk({ done, value }) {
+                    if (done) return;
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split("\n");
+                    buffer = lines.pop();
+
+                    for (const line of lines) {
+                        if (line.startsWith("data: ")) {
+                            const data = line.slice(6);
+                            if (data === "[DONE]") {
+                                // Bitince kod bloklarına kopyala butonları ekle
+                                addCodeCopyButtons(assistantDiv);
+                                // Asistan mesajını kaydet
+                                messages.push({ role: "assistant", content: fullContent });
+                                return;
+                            }
+                            try {
+                                const payload = JSON.parse(data);
+                                if (payload.type === "thinking") {
+                                    thinkDiv.textContent += payload.content;
+                                } else if (payload.type === "thinking_end") {
+                                    thinkDiv.textContent += " ✅";
+                                    thinkEnded = true;
+                                } else if (payload.type === "answer") {
+                                    if (!thinkEnded && currentMode === "think") {
+                                        thinkDiv.textContent += " ✅";
+                                        thinkEnded = true;
+                                    }
+                                    fullContent += payload.content;
+                                    // Düz metin ekle (HTML olarak değil, kod blokları henüz parse edilmedi)
+                                    const textNode = document.createTextNode(payload.content);
+                                    assistantDiv.appendChild(textNode);
+                                }
+                            } catch (e) {}
+                        }
+                    }
+                    reader.read().then(processChunk);
+                }
+                reader.read().then(processChunk);
+            });
+        }
+
+        function addMessage(role, content, isStreaming = false) {
+            const div = document.createElement("div");
+            div.className = `message ${role}`;
+            if (!isStreaming) {
+                div.textContent = content;
+            }
+            chatBox.appendChild(div);
+            chatBox.scrollTop = chatBox.scrollHeight;
+            return div;
+        }
+
+        // Kod bloklarına kopyala butonu ekleyen fonksiyon
+        function addCodeCopyButtons(assistantDiv) {
+            // Tüm text node'ları gez, kod bloklarını bul
+            const walker = document.createTreeWalker(assistantDiv, NodeFilter.SHOW_TEXT);
+            const textNodes = [];
+            while (walker.nextNode()) textNodes.push(walker.currentNode);
+
+            // Basit bir markdown parser: ``` ile başlayan blokları bul
+            let combinedText = "";
+            for (const node of textNodes) {
+                combinedText += node.textContent;
+            }
+            // Regex ile kod bloklarını bul (```dil\n...\n```)
+            const codeBlockRegex = /```(\w*)\n([\s\S]*?)```/g;
+            let match;
+            while ((match = codeBlockRegex.exec(combinedText)) !== null) {
+                const code = match[2].trimEnd();
+                // Kod bloğu div'i oluştur
+                const codeDiv = document.createElement("div");
+                codeDiv.className = "code-block";
+                codeDiv.textContent = code;
+                // Kopyala butonu
+                const copyBtn = document.createElement("button");
+                copyBtn.className = "copy-btn";
+                copyBtn.textContent = "Kopyala";
+                copyBtn.addEventListener("click", () => {
+                    navigator.clipboard.writeText(code).then(() => {
+                        copyBtn.textContent = "Kopyalandı!";
+                        setTimeout(() => { copyBtn.textContent = "Kopyala"; }, 2000);
+                    });
+                });
+                codeDiv.appendChild(copyBtn);
+                // Eski text node'ları değiştir (basitlik için tüm içeriği temizleyip yeniden oluşturalım)
+                // Bu yöntem akış sırasında çalışmayabilir, o yüzden en sona bıraktık.
+                // Alternatif: akış bitince tüm mesajı parse edip innerHTML ile güncelle.
+            }
+
+            // Daha güvenilir yöntem: assistantDiv'in tüm text içeriğini al, markdown -> HTML çevir
+            const rawText = assistantDiv.innerText; // thinking dahil olabilir, onu ayıralım
+            // thinking div'ini bul
+            const thinkingDiv = assistantDiv.querySelector(".thinking");
+            const thinkingText = thinkingDiv ? thinkingDiv.outerHTML : "";
+            // Kalan metni (asıl cevap) markdown parse et
+            const mainText = assistantDiv.textContent.replace(thinkingDiv?.textContent || "", "").trim();
+            // Basit bir çeviri
+            let html = mainText
+                .replace(/```(\w*)\n([\s\S]*?)```/g, (match, lang, code) => {
+                    return `<div class="code-block">${escapeHtml(code.trimEnd())}<button class="copy-btn">Kopyala</button></div>`;
+                })
+                .replace(/\n/g, "<br>");
+
+            // Şimdi assistantDiv'in içini yenileyelim
+            assistantDiv.innerHTML = thinkingText + html;
+
+            // Kopyala butonlarına event ekle
+            assistantDiv.querySelectorAll(".copy-btn").forEach(btn => {
+                btn.addEventListener("click", function() {
+                    const codeDiv = this.parentElement;
+                    const code = codeDiv.textContent.replace("Kopyala", "").trim();
+                    navigator.clipboard.writeText(code).then(() => {
+                        this.textContent = "Kopyalandı!";
+                        setTimeout(() => { this.textContent = "Kopyala"; }, 2000);
+                    });
+                });
+            });
+        }
+
+        function escapeHtml(text) {
+            return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        }
+    </script>
+</body>
+</html>
